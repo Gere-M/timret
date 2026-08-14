@@ -1,0 +1,12 @@
+{
+  "name": "Timret — Ethiopian Matchmaking",
+  "short_name": "Timret",
+  "description": "AI-powered matchmaking for Ethiopians",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#f43f5e",
+  "icons": [
+    { "src": "/favicon.ico", "sizes": "any", "type": "image/x-icon" }
+  ]
+}

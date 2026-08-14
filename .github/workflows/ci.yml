@@ -1,0 +1,136 @@
+name: Timret CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+env:
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "20"
+
+jobs:
+  # ─── Backend Tests ──────────────────────────────────────────────────
+  backend-test:
+    name: Backend Tests
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: timret
+          POSTGRES_PASSWORD: timret_pass
+          POSTGRES_DB: timret_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ hashFiles('backend/requirements.txt') }}
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt aiosqlite
+        working-directory: ./timret/backend
+
+      - name: Run linting
+        run: |
+          flake8 app/ --max-line-length=100 --exclude=__pycache__
+          black app/ tests/ --check
+        working-directory: ./timret/backend
+
+      - name: Run type checking
+        run: mypy app/ --ignore-missing-imports
+        working-directory: ./timret/backend
+
+      - name: Run tests
+        env:
+          DATABASE_URL: postgresql+asyncpg://timret:timret_pass@localhost:5432/timret_test
+          REDIS_URL: redis://localhost:6379/0
+          JWT_SECRET_KEY: test-secret-key-for-ci
+          SECRET_KEY: test-secret-key-for-ci
+          ENVIRONMENT: testing
+        run: pytest tests/ -v --cov=app --cov-report=xml
+        working-directory: ./timret/backend
+
+      - name: Upload coverage
+        uses: codecov/codecov-action@v4
+        with:
+          file: ./timret/backend/coverage.xml
+
+  # ─── Frontend Tests ─────────────────────────────────────────────────
+  frontend-test:
+    name: Frontend Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: "npm"
+          cache-dependency-path: timret/frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+        working-directory: ./timret/frontend
+
+      - name: Run type check
+        run: npm run type-check
+        working-directory: ./timret/frontend
+
+      - name: Run linting
+        run: npm run lint
+        working-directory: ./timret/frontend
+
+      - name: Build
+        run: npm run build
+        working-directory: ./timret/frontend
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
+          NEXT_PUBLIC_WS_URL: ws://localhost:8000
+
+  # ─── Deploy (main branch only) ──────────────────────────────────────
+  deploy:
+    name: Deploy to Production
+    runs-on: ubuntu-latest
+    needs: [backend-test, frontend-test]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker images
+        run: docker compose build
+        working-directory: ./timret
+
+      - name: Deploy notification
+        run: echo "✅ All tests passed. Ready for deployment."
